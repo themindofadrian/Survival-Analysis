@@ -1,0 +1,195 @@
+---
+title: "Time Until Injury in Competitive Runners" 
+author: "Adriauna McField"
+date: "May 05, 2025"
+format: pdf
+---
+
+The data that I've collected takes a closer look at detailed training logs from elite runners over the period of 7 years (2012-2019). The data contains information from a total of 74 runners- 27 are women, 47 are men, who have also been on the team for an average of 3.7 years.
+
+```{r}
+
+install.packages(c("survival", "ggplot2", "tidyverse", "dplyr")) 
+
+library(survival)
+library(ggplot2)
+library(dplyr)
+
+
+data <- read.csv("Desktop/week_approach_maskedID_timeseries.csv")
+names(data)
+table(data$injury) #1 for injury occurrence, 0 for non occurrence (censored)
+
+```
+
+
+For each athlete, we want to find the week of the first injury occurrence.
+The athlete id is identified as Athlete.ID, strain is identified as average exertion * total training volume , RPE is the average exertion, monotony is the mean strain divided by the standard deviation of the strain, which represents how consistent an athletes training load is over a week. (used to assess over-training and in this case, injury)
+
+high monotony means similar daily loads, no variation, high risk of over-training and injury,
+low means varied loads, better recovery balance
+```{r}
+library(dplyr)
+library(tidyverse)
+
+data$Date <- as.Date(data$Date, origin = "1970-01-01")
+data$week <- format(data$Date, "%U")
+data$avg.exertion.1
+
+# Create surv_data with strain, RPE, and week_number
+surv_data <- data %>% 
+  mutate(
+    strain = avg.exertion.1 * total.kms.1, 
+    RPE = avg.exertion.1
+  ) %>% 
+  group_by(Athlete.ID) %>%
+  arrange(Date) %>%
+  mutate(week_number = row_number()) 
+
+# Calculate monotony per athlete per week
+monotony_data <- data %>%
+  mutate(
+    daily.load = total.kms.1
+  ) %>%
+  group_by(Athlete.ID, week) %>%
+  summarize(
+    mean.load = mean(daily.load, na.rm = TRUE),
+    sd.load = sd(daily.load, na.rm = TRUE),
+    monotony = ifelse(sd.load == 0 | is.na(sd.load), NA, mean.load / sd.load),
+    .groups = "drop"
+  )
+
+
+monotony_summary <- monotony_data %>% 
+  group_by(Athlete.ID
+           )%>%
+  summarise(
+    avg_monotony = mean(monotony, na.rm = TRUE)
+  )
+
+data_summary <- data %>%
+  group_by(Athlete.ID) %>%
+  summarise(
+    time = ifelse(any(data$injury == 1), 
+                  min(week_number[injury == 1], na.rm = TRUE),
+                  max(week_number, na.rm = TRUE)),
+    event = ifelse(any(data$injury == 1), 1, 0),
+    strain = mean(surv_data$strain, na.rm = TRUE),
+    RPE = mean(surv_data$RPE, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  left_join(monotony_summary, by = "Athlete.ID")
+
+```
+
+Now that we've calculated the monotony and strain for each athlete on a week by week basis, we can then use the Kaplan-Meir estimator to assess high vs low monotony and strain. 
+```{r}
+#median 
+
+monotony_median <- median(surv_data$avg_monotony, na.rm = TRUE)
+strain_median <- median(surv_data$strain, na.rm = TRUE)
+ave_monotony <- surv_data$avg_monotony
+
+# high vs low groups
+surv_data <- surv_data %>%
+  mutate(
+    monotony_group = ifelse(surv_data$avg_monotony > monotony_median, "High", "Low"),
+    strain_group = ifelse(strain > strain_median, "High", "Low"),
+    
+    #for legend
+    monotony_group = factor(monotony_group, levels = c("High", "Low")),
+    strain_group = factor(strain_group, levels = c("High", "Low"))
+  )
+
+# KM estimation by group
+
+library(survival)
+
+# KM fit by monotony 
+kmfit.monotony <- survfit(Surv(time, event) ~ monotony_group, data = surv_data)
+
+# KM fit by strain
+kmfit.strain <- survfit(Surv(time, event) ~ strain_group, data = surv_data)
+
+# plot for monotony
+
+plot(kmfit.monotony, xlab = "Time (weeks)", ylab = "Survival Probability",
+     main = "Survival Curves by Monotony Group",
+     col = c("red", "blue"))
+  legend("topright", legend = levels(surv_data$monotony_group),
+       col = c("red", "blue"), lty = 1, lwd = 2)
+
+# plot for strain
+plot(kmfit.strain, xlab = "Time (weeks)", ylab = "Survival Probability",
+     main = "Survival Curves by Strain Group",
+     col = c("red", "blue"))
+  legend("topright", legend = levels(surv_data$strain_group),
+       col = c("red", "blue"), lty = 1, lwd = 2)
+
+```
+
+to hopefully answer our questions from the previous graphs, we plot RPE(how much an athlete feels they are working) , athletes that reported a high rpe had more injuries occur than athletes reporting a low rpe 
+
+```{r}
+# rpe
+surv_data <- surv_data %>%
+  mutate(
+    rpe.group = ifelse (RPE > median(RPE, na.rm = TRUE), "High", "Low"),
+    rpe.group = factor(rpe.group, levels = c("High", "Low"))
+  )
+
+kmfit.rpe <-survfit(Surv(time, event) ~ rpe.group, data = surv_data)
+
+# plot for RPE
+plot(kmfit.rpe, xlab = "Time (weeks) until injury", ylab = "Survival Probability", mark.time = FALSE,
+     main = "Survival Curves by RPE group",
+     col = c("red", "blue"))
+  legend("topright", legend = levels(surv_data$rpe.group),
+       col = c("red", "blue"), lty = 1, lwd = 2)
+
+```
+A log rank test was then conducted so we can visually see if the survival curves are statistically different, and correlates to the visual interpretation of the survival curves. 
+```{r}
+#log-rank graphically
+
+plot(kmfit.monotony, fun = "cloglog",
+     xlab = "Log Survival Time", ylab = "log-log survival",
+     main = "log-log survival curves by monotony", 
+     col = c("blue", "red"), lwd = 2)
+legend("topleft", legend = levels(surv_data$monotony_group),
+       col = c("blue", "red"), lty = 1, lwd = 2)
+
+plot(kmfit.strain, fun = "cloglog",
+     xlab = "Log Survival Time", ylab = "log-log survival",
+     main = "log-log survival curves by strain", 
+     col = c("blue", "red"), lwd = 2)
+legend("topleft", legend = levels(surv_data$strain_group),
+       col = c("blue", "red"), lty = 1, lwd = 2)
+
+
+#log-rank statistically
+log.rpe <- survdiff(Surv(time, event) ~ rpe.group, data = surv_data)
+log.strain <- survdiff(Surv(time, event) ~ strain.group, data = surv_data)
+log.monotony <- survdiff(Surv(time, event) ~ monotony.group, data = surv_data)
+
+summary(log.rpe)
+summary(log.strain)
+summary(log.monotony)
+
+```
+
+Next we want to find and plot the Cox Proportional Hazard model. Doing this allows us to identify the hazard ratios and  view the p-value to validate our hypothesis. In order for the coxph model to be successful, a change needed to be made to my code where I would have to turn my current covariates into time-dependent covariates. 
+
+```{r}
+#cox hazard model
+
+coxph <- coxph(Surv(time, event) ~ strain + avg_monotony, data = surv_data)
+summary(coxph)
+
+#cox hazard assumption
+cox.zph(coxph)
+
+#plot the residuals
+```
+
+
